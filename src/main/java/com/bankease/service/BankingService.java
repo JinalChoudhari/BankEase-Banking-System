@@ -1,0 +1,43 @@
+package com.bankease.service;
+import com.bankease.entity.*; import com.bankease.repository.*; import org.springframework.stereotype.Service; import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal; import java.time.*; import java.util.*;
+@Service public class BankingService{
+ private final BankAccountRepository accounts; private final BankTransactionRepository transactions; private final AccountRequestRepository requests; private final NotificationService notifications; private final UserRepository users;
+ public BankingService(BankAccountRepository a,BankTransactionRepository t,AccountRequestRepository r,NotificationService n,UserRepository u){accounts=a;transactions=t;requests=r;notifications=n;users=u;}
+ public List<BankAccount> accountsFor(User u){return accounts.findByCustomer(u);}
+ public List<BankTransaction> transactionsFor(User u){return transactions.findByAccountInOrderByCreatedAtDesc(accountsFor(u));}
+ public List<BankTransaction> recentFor(User u){return transactions.findTop30ByAccountInOrderByCreatedAtDesc(accountsFor(u));}
+ @Transactional public AccountRequest submitAccountRequest(User user,String type,String mobile,LocalDate dob,String address,String nominee,String relation,BigDecimal deposit){
+  if(!Set.of("SAVINGS","CURRENT").contains(type))throw new IllegalArgumentException("Select a valid account type.");
+  if(mobile==null||!mobile.matches("[0-9]{10}"))throw new IllegalArgumentException("Enter a valid 10-digit mobile number.");
+  if(dob==null||dob.isAfter(LocalDate.now().minusYears(18)))throw new IllegalArgumentException("Customer must be at least 18 years old.");
+  if(address==null||address.isBlank())throw new IllegalArgumentException("Enter your residential address.");
+  validateNonNegative(deposit,"Initial deposit cannot be negative.");
+  AccountRequest r=new AccountRequest();r.setCustomer(user);r.setAccountType(type);r.setMobileNumber(mobile.trim());r.setDateOfBirth(dob);r.setAddress(address.trim());r.setNomineeName(blankToNull(nominee));r.setNomineeRelationship(blankToNull(relation));r.setInitialDeposit(deposit);r.setStatus("PENDING");
+  AccountRequest saved=requests.save(r);notifications.send(user,"Your "+type.toLowerCase()+" account application has been submitted for review.","ACCOUNT");users.findByEmail("admin@bankease.com").ifPresent(admin->notifications.send(admin,"New account application received from "+user.getFullName()+".","INFO"));return saved;
+ }
+ @Transactional public BankAccount approveRequest(Long id,String note){
+  AccountRequest r=requests.findById(id).orElseThrow(()->new IllegalArgumentException("Application not found."));
+  if(!"PENDING".equals(r.getStatus()))throw new IllegalArgumentException("This application has already been reviewed.");
+  BankAccount a=new BankAccount();a.setAccountNumber("BE"+UUID.randomUUID().toString().replace("-","").substring(0,12).toUpperCase());a.setCustomer(r.getCustomer());a.setAccountType(r.getAccountType());a.setMobileNumber(r.getMobileNumber());a.setDateOfBirth(r.getDateOfBirth());a.setAddress(r.getAddress());a.setNomineeName(r.getNomineeName());a.setNomineeRelationship(r.getNomineeRelationship());a.setBalance(r.getInitialDeposit());a.setStatus("ACTIVE");
+  BankAccount saved=accounts.save(a);if(r.getInitialDeposit().compareTo(BigDecimal.ZERO)>0)transactions.save(new BankTransaction("INITIAL DEPOSIT",r.getInitialDeposit(),"Opening deposit",saved));
+  r.setStatus("APPROVED");r.setAdminNote(blankToNull(note));r.setDecidedAt(LocalDateTime.now());notifications.send(r.getCustomer(),"Your account application was approved. Account number: "+saved.getAccountNumber(),"SUCCESS");return saved;
+ }
+ @Transactional public void rejectRequest(Long id,String note){AccountRequest r=requests.findById(id).orElseThrow(()->new IllegalArgumentException("Application not found."));if(!"PENDING".equals(r.getStatus()))throw new IllegalArgumentException("This application has already been reviewed.");r.setStatus("REJECTED");r.setAdminNote(blankToNull(note));r.setDecidedAt(LocalDateTime.now());notifications.send(r.getCustomer(),"Your account application was rejected."+(note==null||note.isBlank()?"":" Reason: "+note),"WARNING");}
+ @Transactional public void deposit(User user,Long id,BigDecimal amount,String description){BankAccount a=ownedActiveForUpdate(user,id);validateAmount(amount);a.setBalance(a.getBalance().add(amount));transactions.save(new BankTransaction("DEPOSIT",amount,descriptionOr(description,"Cash deposit"),a));notifications.send(user,"Deposit of ₹"+amount+" completed for account "+a.getAccountNumber()+".","SUCCESS");}
+ @Transactional public void withdraw(User user,Long id,BigDecimal amount,String description){BankAccount a=ownedActiveForUpdate(user,id);validateAmount(amount);if(a.getBalance().compareTo(amount)<0)throw new IllegalArgumentException("Insufficient balance.");a.setBalance(a.getBalance().subtract(amount));transactions.save(new BankTransaction("WITHDRAWAL",amount,descriptionOr(description,"Cash withdrawal"),a));notifications.send(user,"Withdrawal of ₹"+amount+" completed for account "+a.getAccountNumber()+".","SUCCESS");}
+ @Transactional public void transfer(User user,Long fromId,String toNumber,BigDecimal amount,String description){
+  BankAccount from=ownedActiveForUpdate(user,fromId);BankAccount to=accounts.findByAccountNumberForUpdate(toNumber==null?"":toNumber.trim()).orElseThrow(()->new IllegalArgumentException("Recipient account was not found."));
+  if(from.getId().equals(to.getId()))throw new IllegalArgumentException("You cannot transfer to the same account.");if(!"ACTIVE".equals(to.getStatus()))throw new IllegalArgumentException("Recipient account is not active.");validateAmount(amount);if(from.getBalance().compareTo(amount)<0)throw new IllegalArgumentException("Insufficient balance.");
+  from.setBalance(from.getBalance().subtract(amount));to.setBalance(to.getBalance().add(amount));String ref=descriptionOr(description,"Fund transfer");transactions.save(new BankTransaction("TRANSFER OUT",amount,ref+" to "+to.getAccountNumber(),from));transactions.save(new BankTransaction("TRANSFER IN",amount,ref+" from "+from.getAccountNumber(),to));notifications.send(user,"Transfer of ₹"+amount+" completed to account "+to.getAccountNumber()+".","SUCCESS");notifications.send(to.getCustomer(),"You received ₹"+amount+" in account "+to.getAccountNumber()+".","SUCCESS");
+ }
+ @Transactional public void updateAccountContact(User user,Long id,String mobile,String address){BankAccount a=accounts.findById(id).orElseThrow(()->new IllegalArgumentException("Account not found."));if(!a.getCustomer().getId().equals(user.getId()))throw new IllegalArgumentException("You cannot update this account.");if(mobile==null||!mobile.matches("[0-9]{10}"))throw new IllegalArgumentException("Enter a valid 10-digit mobile number.");if(address==null||address.isBlank())throw new IllegalArgumentException("Enter your address.");a.setMobileNumber(mobile.trim());a.setAddress(address.trim());}
+ @Transactional public void changeAccountStatus(Long id,String status){if(!Set.of("ACTIVE","FROZEN").contains(status))throw new IllegalArgumentException("Invalid account status.");BankAccount a=accounts.findById(id).orElseThrow(()->new IllegalArgumentException("Account not found."));a.setStatus(status);notifications.send(a.getCustomer(),"Your account "+a.getAccountNumber()+" status is now "+status+".","ACCOUNT");}
+ @Transactional public void deleteAccountPermanently(BankAccount a){transactions.deleteByAccount(a);accounts.delete(a);}
+ private BankAccount ownedActive(User u,Long id){BankAccount a=accounts.findById(id).orElseThrow(()->new IllegalArgumentException("Account not found."));return verify(u,a);}
+ private BankAccount ownedActiveForUpdate(User u,Long id){BankAccount a=accounts.findByIdForUpdate(id).orElseThrow(()->new IllegalArgumentException("Account not found."));return verify(u,a);}
+ private BankAccount verify(User u,BankAccount a){if(!a.getCustomer().getId().equals(u.getId()))throw new IllegalArgumentException("You cannot access this account.");if(!"ACTIVE".equals(a.getStatus()))throw new IllegalArgumentException("This account is not active.");return a;}
+ private void validateAmount(BigDecimal a){if(a==null||a.compareTo(BigDecimal.ZERO)<=0)throw new IllegalArgumentException("Enter an amount greater than zero.");}
+ private void validateNonNegative(BigDecimal a,String msg){if(a==null||a.compareTo(BigDecimal.ZERO)<0)throw new IllegalArgumentException(msg);}
+ private String blankToNull(String s){return s==null||s.isBlank()?null:s.trim();} private String descriptionOr(String s,String fallback){return s==null||s.isBlank()?fallback:s.trim();}
+}

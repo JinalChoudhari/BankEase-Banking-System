@@ -1,0 +1,25 @@
+# Maven
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+out/
+.vscode/
+
+# Local secrets/configuration
+.env
+.env.*
+!.env.example
+application-local.properties
+CLAUDE_PROMPT.txt
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Local database backups
+*_backup*.sql
+*.sql.gz
