@@ -46,20 +46,6 @@ BankEase is a Java 17 and Spring Boot web application for learning and demonstra
 3. MySQL Server and MySQL Workbench.
 4. Maven support (IntelliJ can import and run the Maven project).
 
-## Important: preserve your existing database
-
-This project is designed to continue using your existing database named `bankease`.
-
-**Before the first upgraded run, back up the existing database. Do not drop or recreate it.** From PowerShell or Command Prompt:
-
-```powershell
-mysqldump -u root -p bankease > bankease_backup_before_upgrade.sql
-```
-
-Check that the backup file was created and that your existing database contains the expected tables and records. The application uses `spring.jpa.hibernate.ddl-auto=update`, so Hibernate can add the new `account_requests` and `notifications` tables and any compatible missing columns. It does not intentionally delete existing tables or records. Review any schema changes before using valuable data.
-
-The `database/bankease.sql` file is intentionally non-destructive. If the database already exists, you do not need to import it again.
-
 ## Configure the MySQL connection
 
 The application does not contain a database password. It reads the password from the `DB_PASSWORD` environment variable.
@@ -83,8 +69,6 @@ The application does not contain a database password. It reads the password from
 $env:DB_PASSWORD = "your_local_mysql_password"
 mvn spring-boot:run
 ```
-
-Do not commit your real password, `.env` files, or local configuration to GitHub.
 
 ## Database setup
 
@@ -186,7 +170,3 @@ BankEase/
 - The project has not been independently security-audited or validated for production banking use.
 - Before deploying or sharing a public repository, verify that no credentials, private customer data or local secrets are included.
 
-## Author
-
-**Jinal Choudhary**  
-GitHub: [JinalChoudhari](https://github.com/JinalChoudhari)
